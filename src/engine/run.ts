@@ -6,6 +6,7 @@ import { getCollection } from "../db.js";
 import { type CollectionName } from "../models/index.js";
 import { resolveNames } from "./resolver.js";
 import { synthesize } from "./synthesize.js";
+import { validatePlan } from "./validate.js";
 
 /** A synthesized query plan: which collection to run against, and the aggregation pipeline. */
 export interface QueryPlan {
@@ -36,11 +37,12 @@ const ROW_CAP = 200;
 /**
  * Turn a natural-language question into a MongoDB query, run it, and return the
  * outcome: resolve any referenced people to logins (Step 2), synthesize an
- * aggregation pipeline (Step 3), execute it, and report Success/NoResults.
+ * aggregation pipeline (Step 3), validate it (Step 4), execute it, and report
+ * Success/NoResults.
  *
  * Never throws — every failure becomes an Outcome, because the API layer doesn't
- * catch. Validation and a self-correcting retry loop arrive in Steps 4–5; for now
- * synthesis is single-shot, so a bad pipeline surfaces as MaxAttemptsExceeded.
+ * catch. A self-correcting retry loop arrives in Step 5; for now synthesis is
+ * single-shot, so a rejected or failing pipeline surfaces as MaxAttemptsExceeded.
  */
 export async function runQuery(query: string, opts: RunOptions = {}): Promise<Outcome> {
   // 1. Identity resolution — a referenced person we can't place is a hard stop.
@@ -60,7 +62,13 @@ export async function runQuery(query: string, opts: RunOptions = {}): Promise<Ou
   }
   opts.onPlan?.(plan, 1);
 
-  // 3. Execute against MongoDB.
+  // 3. Validate the plan against the whitelists + schema before it touches MongoDB.
+  const problems = validatePlan(plan);
+  if (problems.length > 0) {
+    return { type: "MaxAttemptsExceeded", errors: problems, plan, attempts: 1 };
+  }
+
+  // 4. Execute against MongoDB.
   try {
     const col = await getCollection(plan.collection as CollectionName);
     const rows = (await col.aggregate(plan.pipeline).toArray()).slice(0, ROW_CAP);
