@@ -11,7 +11,7 @@ import { describeSchema } from "./describe.js";
 import type { NameResolution } from "./resolver.js";
 import { COLLECTIONS, type CollectionName } from "../models/index.js";
 import { getCollection } from "../db.js";
-import { forceTool, MODELS, userMessage, type ToolSpec } from "../llm/provider.js";
+import { forceTool, MODELS, userMessage, toolResultMessage, type ToolSpec, type LlmMessage } from "../llm/provider.js";
 import type { QueryPlan } from "./run.js";
 
 /** The single tool the model must call to return a query plan. */
@@ -114,22 +114,56 @@ function parsePlan(input: unknown): QueryPlan {
   return { collection: plan.collection, pipeline: pipeline as Record<string, unknown>[] };
 }
 
+/** The first user turn: repo/date context, the question, and any resolved people. */
+function initialUserText(query: string, resolutions: NameResolution[], repos: string[], today: string): string {
+  const context = `Repository: ${repos.join(", ") || "(none ingested)"}\nToday: ${today}`;
+  return `${context}\n\nQuestion: ${query}${resolutionHint(resolutions)}`;
+}
+
+/** One synthesis attempt: a parsed plan, or the reason this attempt couldn't produce one. */
+export type Attempt = { plan: QueryPlan } | { error: string };
+
 /**
- * Synthesize a query plan for a question. Shows the model the schema and resolved
- * people, forces an emit_query tool call, and returns the parsed plan. Single-shot
- * for now; Step 5 turns this into a self-correcting loop.
+ * A self-correcting synthesis conversation. Yields one Attempt per model call; the
+ * caller validates/executes the plan and, if it isn't good, resumes the generator
+ * with feedback text (`gen.next(errorMessage)`) — which is fed back to the model as
+ * a tool error so it can fix the pipeline. Resume with `undefined` (or stop
+ * iterating) once satisfied. Stops after maxAttempts model calls.
  */
-export async function synthesize(query: string, resolutions: NameResolution[] = []): Promise<QueryPlan> {
+export async function* synthesizeLoop(
+  query: string,
+  resolutions: NameResolution[],
+  maxAttempts: number,
+): AsyncGenerator<Attempt, void, string | undefined> {
   const [system, repos] = await Promise.all([buildSystemPrompt(), availableRepos()]);
   const today = new Date().toISOString().slice(0, 10);
-  const context = `Repository: ${repos.join(", ") || "(none ingested)"}\nToday: ${today}`;
-  const userText = `${context}\n\nQuestion: ${query}${resolutionHint(resolutions)}`;
+  const messages: LlmMessage[] = [userMessage(initialUserText(query, resolutions, repos, today))];
 
-  const result = await forceTool({
-    system,
-    messages: [userMessage(userText)],
-    tool: emitQueryTool,
-    model: MODELS.synth,
-  });
-  return parsePlan(result.input);
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const result = await forceTool({ system, messages, tool: emitQueryTool, model: MODELS.synth });
+
+    let item: Attempt;
+    try {
+      item = { plan: parsePlan(result.input) };
+    } catch (err) {
+      item = { error: err instanceof Error ? err.message : String(err) };
+    }
+
+    const feedback = yield item;
+    if (feedback === undefined) return; // caller is satisfied — end the conversation
+
+    // Feed the failure back as a tool error so the next attempt self-corrects.
+    messages.push(...result.assistant, toolResultMessage(result.toolCallId, feedback, true));
+  }
+}
+
+/**
+ * Synthesize a single query plan (no retries). Convenience over synthesizeLoop for
+ * one-shot callers/inspection; runQuery uses the loop directly.
+ */
+export async function synthesize(query: string, resolutions: NameResolution[] = []): Promise<QueryPlan> {
+  const { value, done } = await synthesizeLoop(query, resolutions, 1).next();
+  if (done || !value) throw new Error("Synthesis produced no plan.");
+  if ("error" in value) throw new Error(value.error);
+  return value.plan;
 }
