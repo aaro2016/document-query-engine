@@ -86,6 +86,8 @@ async function indexHints(name: CollectionName): Promise<string> {
   const specs = indexes
     .filter((ix) => ix.name !== "_id_")
     .map((ix) => {
+      // Text indexes carry their fields in `weights`, not in the (internal) key spec.
+      if (ix.weights) return `${Object.keys(ix.weights).join("+")} (text)`;
       const keys = Object.entries(ix.key as Record<string, number>)
         .map(([field, dir]) => (dir === -1 ? `${field} desc` : field))
         .join("+");

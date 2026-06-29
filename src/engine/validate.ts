@@ -36,6 +36,8 @@ const OPERATOR_WHITELIST = new Set([
   "$filter", "$map", "$arrayElemAt", "$slice", "$concatArrays", "$reverseArray", "$indexOfArray", "$isArray", "$reduce", "$range",
   // type conversion
   "$toString", "$toInt", "$toLong", "$toDouble", "$toBool", "$toDate", "$convert", "$dateToParts",
+  // full-text search (Step 6)
+  "$text", "$search", "$language", "$caseSensitive", "$diacriticSensitive", "$meta",
 ]);
 
 // Free-text fields are reserved for full-text search (Step 6); filtering/regex on
@@ -165,7 +167,9 @@ export function validatePlan(plan: QueryPlan): string[] {
         }
       }
     } else if (sourceShape && stageName === "$sort") {
-      for (const field of Object.keys(body as Record<string, unknown>)) {
+      for (const [field, dir] of Object.entries(body as Record<string, unknown>)) {
+        // Skip computed sort keys like { $meta: "textScore" }; only check plain field sorts.
+        if (typeof dir === "object") continue;
         if (!known.has(field)) errors.push(`Unknown sort field "${field}" on ${name}.`);
       }
     }

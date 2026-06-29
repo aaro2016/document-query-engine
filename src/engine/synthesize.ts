@@ -44,6 +44,7 @@ const GUIDELINES = `Guidelines:
 - Timestamps are ISO-8601 strings — compare and sort them as strings (e.g. created_at >= "2026-06-01"). For "recent" / "last N days", use the boundary date you are given.
 - Embedded arrays: "no reviews" -> { reviews: { $size: 0 } }; "has label X" -> { labels: { $elemMatch: { name: "X" } } }; count elements with $size.
 - Filter people on user.login (or assignees.login, requested_reviewers.login, reviews.user.login). When a person is referenced, use the resolved GitHub login(s) you are given; for several logins use $in.
+- For topic/keyword questions (what a PR/issue is ABOUT), use full-text search over title+body: put { $text: { $search: "terms" } } in the FIRST $match stage, alongside repo (e.g. { $match: { repo: "<repo>", $text: { $search: "memory leak" } } }). Rank by relevance with { $sort: { score: { $meta: "textScore" } } } and include score: { $meta: "textScore" } in $project. Don't regex over body.
 - For lists, $project a concise set that INCLUDES number, title, state, user.login and html_url (needed to cite results), $sort by the relevant date descending, and $limit 50. Never return full body or comments arrays.
 - For counts or breakdowns, use $group (e.g. { _id: "$state", count: { $sum: 1 } }).
 - Use only the fields shown in the schema, and answer only by calling emit_query.`;
